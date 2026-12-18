@@ -1,0 +1,71 @@
+[project]
+name = "settlement-batch-airflow"
+version = "0.1.0"
+description = "Daily card-scheme settlement batch for the fictional Acme Payments, orchestrated with Apache Airflow 3 like a Control-M batch."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+authors = [{ name = "Ismail Sameh" }]
+# Runtime dependencies are pinned in requirements/ and installed with the official
+# Airflow constraints file. This project is not meant to be pip-installed.
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["src", "dags", "tests"]
+extend-exclude = ["data", "logs"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F",   # pycodestyle + pyflakes
+    "I",             # isort
+    "B",             # bugbear
+    "UP",            # pyupgrade
+    "SIM",           # simplify
+    "RUF",           # ruff-specific
+    "PT",            # pytest style
+    "TID",           # tidy imports
+    "AIR",           # Airflow rules (incl. Airflow 3 migration checks)
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["acme_settlement"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+files = ["src", "dags", "tests"]
+explicit_package_bases = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+strict_equality = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+[[tool.mypy.overrides]]
+# TaskFlow wiring passes XComArgs where the task functions expect plain values; Airflow resolves
+# them at run time but its type hints cannot express that. Task bodies stay fully type-checked.
+module = ["dags.*"]
+disable_error_code = ["arg-type", "index"]
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = ["-ra", "--strict-markers", "--import-mode=importlib"]
+markers = [
+    "e2e: end-to-end test against real SFTP, Postgres and SMTP services (needs E2E_* env vars, see README)",
+]
+filterwarnings = [
+    # Emitted inside Airflow when dag.test() reruns a DAG run; not caused by this project.
+    "ignore:Multiple rows returned with uselist=False:sqlalchemy.exc.SAWarning",
+    "ignore:Cadwyn 9.0 removed the changelog feature:DeprecationWarning",
+]

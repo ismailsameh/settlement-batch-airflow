@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AIRFLOW_VERSION: "3.4.1"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  checks:
+    name: Lint, type-check and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      AIRFLOW_HOME: ${{ github.workspace }}/.airflow-test
+      # The end-to-end test talks to the same SFTP, Postgres and Mailpit containers as `make up`.
+      E2E_SFTP_HOST: 127.0.0.1
+      E2E_SFTP_PORT: "2222"
+      E2E_SFTP_USER: acme
+      E2E_SFTP_PASSWORD: acme-sftp-local
+      E2E_TARGET_ADMIN_DSN: postgresql://settlement:settlement-local@127.0.0.1:5433/settlement
+      E2E_SMTP_HOST: 127.0.0.1
+      E2E_SMTP_PORT: "1025"
+      E2E_MAILPIT_URL: http://127.0.0.1:8025
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate docker-compose.yml
+        run: docker compose --profile tools --profile test config --quiet
+
+      - name: Start SFTP, Postgres and Mailpit (from docker-compose.yml)
+        run: docker compose up --detach --wait sftp target-db mailpit
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+
+      - name: Install pinned dependencies (with the official Airflow constraints)
+        run: >-
+          pip install -r requirements/airflow.txt -r requirements/dev.txt
+          --constraint https://raw.githubusercontent.com/apache/airflow/constraints-${{ env.AIRFLOW_VERSION }}/constraints-${{ env.PYTHON_VERSION }}.txt
+
+      - name: Lint (ruff)
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Type-check (mypy)
+        run: mypy
+
+      - name: Test (unit, DAG integrity, end-to-end)
+        run: pytest
+
+      - name: Service logs
+        if: failure()
+        run: docker compose logs sftp target-db mailpit

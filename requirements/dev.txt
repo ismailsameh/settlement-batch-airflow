@@ -1,0 +1,7 @@
+# Lint, type-check and test tools. Installed on top of requirements/airflow.txt.
+pytest==9.2.0
+ruff==0.17.7
+mypy==2.4.1
+types-paramiko==5.1.0.20261125
+# Only for running the end-to-end test without Docker (scripts/smtp_sink.py).
+aiosmtpd==1.4.6

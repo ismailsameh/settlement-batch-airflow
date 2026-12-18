@@ -1,0 +1,26 @@
+# Local settings (created from .env.example by `make up`)
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Airflow runtime files
+logs/
+.airflow-test/
+airflow.cfg
+airflow.db
+standalone_admin_password.txt
+
+# Batch output (staging files and reports are produced by the DAGs)
+data/*
+!data/.gitkeep

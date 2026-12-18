@@ -1,0 +1,12 @@
+{
+    "sftp_sessions": {
+        "slots": 2,
+        "description": "Concurrent SFTP sessions allowed against the scheme drop zone (Control-M quantitative resource).",
+        "include_deferred": false
+    },
+    "target_db": {
+        "slots": 2,
+        "description": "Concurrent heavy writers on the settlement database (loads and reconciliation).",
+        "include_deferred": false
+    }
+}

@@ -1,0 +1,258 @@
+# Local stack for the Acme Payments settlement batch.
+#   Airflow 3.4.1 (LocalExecutor, Postgres metadata DB): api-server, scheduler, dag-processor, triggerer
+#   sftp       -> the card schemes' drop zone (OpenSSH, user "acme")
+#   target-db  -> settlement warehouse (Postgres)
+#   mailpit    -> catches every alert email (UI on http://localhost:8025)
+# Based on the official docker-compose.yaml for Airflow 3.4.1, trimmed from Celery to LocalExecutor.
+# Local development only: the default passwords below are not secrets.
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    target: runtime
+  image: settlement-batch-airflow:3.4.1
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@airflow-metadb/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${FERNET_KEY:-}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"   # our two DAGs opt out with is_paused_upon_creation=False
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API__BASE_URL: http://localhost:8080          # used for log links in alert emails
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-dev-jwt-secret-change-me}
+    AIRFLOW__API_AUTH__JWT_ISSUER: airflow
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    PYTHONPATH: /opt/airflow/src
+    # Connections as environment variables: never stored in the metadata DB.
+    AIRFLOW_CONN_SFTP_ACME: >-
+      {"conn_type": "sftp", "host": "sftp", "port": 22, "login": "acme",
+      "password": "${SFTP_PASSWORD:-acme-sftp-local}", "extra": {"no_host_key_check": true}}
+    AIRFLOW_CONN_TARGET_DB: >-
+      {"conn_type": "postgres", "host": "target-db", "port": 5432, "login": "settlement",
+      "password": "${TARGET_DB_PASSWORD:-settlement-local}", "schema": "settlement"}
+    AIRFLOW_CONN_SMTP_ALERTS: >-
+      {"conn_type": "smtp", "host": "mailpit", "port": 1025,
+      "extra": {"from_email": "settlement-batch@acme-payments.example", "disable_tls": true,
+      "disable_ssl": true, "timeout": 10, "retry_limit": 1}}
+    # Batch settings (see src/acme_settlement/config.py for every option)
+    SETTLEMENT_START_DATE: ${SETTLEMENT_START_DATE:-}
+    SETTLEMENT_END_DATE: ${SETTLEMENT_END_DATE:-}
+    SETTLEMENT_DATA_DIR: /opt/airflow/data
+    SETTLEMENT_FILE_WAIT_TIMEOUT_MINUTES: ${SETTLEMENT_FILE_WAIT_TIMEOUT_MINUTES:-10}
+    SETTLEMENT_POKE_INTERVAL_SECONDS: ${SETTLEMENT_POKE_INTERVAL_SECONDS:-20}
+    SETTLEMENT_DEADLINE_HOURS: ${SETTLEMENT_DEADLINE_HOURS:-4}
+    SETTLEMENT_RETRY_DELAY_SECONDS: ${SETTLEMENT_RETRY_DELAY_SECONDS:-30}
+    SETTLEMENT_ALERT_EMAILS: ${SETTLEMENT_ALERT_EMAILS:-settlement-ops@acme-payments.example}
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src
+    - ./config:/opt/airflow/config
+    - ./data:/opt/airflow/data
+    - airflow-logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    airflow-metadb:
+      condition: service_healthy
+
+services:
+  airflow-metadb:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-metadb:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  target-db:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_USER: settlement
+      POSTGRES_PASSWORD: ${TARGET_DB_PASSWORD:-settlement-local}
+      POSTGRES_DB: settlement
+    ports:
+      - "5433:5432"   # psql -h localhost -p 5433 -U settlement settlement
+    volumes:
+      - target-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "settlement", "-d", "settlement"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  sftp:
+    # No version tags upstream, so the image is pinned by digest.
+    image: atmoz/sftp:alpine@sha256:c5fb9e4beb8b7054a4c0b65c5e11df47cc20da95ad6002e88aecff62bab06372
+    command: acme:${SFTP_PASSWORD:-acme-sftp-local}:1001:1001:inbound
+    ports:
+      - "2222:22"
+    # No volume on purpose: the drop zone is rebuilt by `make simulate`.
+    restart: always
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    ports:
+      - "8025:8025"   # web UI + API
+      - "1025:1025"   # SMTP
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    restart: always
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+      airflow-apiserver:   # LocalExecutor task processes talk to the Execution API
+        condition: service_healthy
+      target-db:
+        condition: service_healthy
+      sftp:
+        condition: service_started
+      mailpit:
+        condition: service_started
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    # Runs the deferred SFTP sensors and the async Deadline Alert callback.
+    <<: *airflow-common
+    command: triggerer
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type TriggererJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -euo pipefail
+        mkdir -p /opt/airflow/logs /opt/airflow/data
+        /entrypoint airflow version
+        /entrypoint airflow pools import /opt/airflow/config/pools.json
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs /opt/airflow/data
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+    user: "0:0"
+
+  simulator:
+    # `make simulate`: drops scheme files on the SFTP server and seeds Acme's internal ledger.
+    <<: *airflow-common
+    profiles: ["tools"]
+    entrypoint: ["python", "-m", "acme_settlement.simulator"]
+    command: []
+    environment:
+      PYTHONPATH: /opt/airflow/src
+      SIM_SFTP_HOST: sftp
+      SIM_SFTP_PORT: "22"
+      SIM_SFTP_USER: acme
+      SIM_SFTP_PASSWORD: ${SFTP_PASSWORD:-acme-sftp-local}
+      SIM_INBOUND_DIR: /inbound
+      SIM_TARGET_DSN: postgresql://settlement:${TARGET_DB_PASSWORD:-settlement-local}@target-db:5432/settlement
+    depends_on:
+      sftp:
+        condition: service_started
+      target-db:
+        condition: service_healthy
+
+  tests:
+    # `make test`: ruff + mypy + pytest (unit, DAG integrity, end-to-end) against the services above.
+    <<: *airflow-common
+    build:
+      context: .
+      target: dev
+    image: settlement-batch-airflow:3.4.1-dev
+    profiles: ["test"]
+    working_dir: /opt/airflow/project
+    entrypoint: ["bash", "-c"]
+    command: ["ruff check . && ruff format --check . && mypy && pytest"]
+    volumes:
+      - .:/opt/airflow/project
+    environment:
+      PYTHONPATH: /opt/airflow/project/src
+      AIRFLOW_HOME: /tmp/airflow-tests                 # isolated SQLite metadata DB for dag.test()
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////tmp/airflow-tests/airflow.db
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/project/dags
+      E2E_SFTP_HOST: sftp
+      E2E_SFTP_PORT: "22"
+      E2E_SFTP_USER: acme
+      E2E_SFTP_PASSWORD: ${SFTP_PASSWORD:-acme-sftp-local}
+      E2E_TARGET_ADMIN_DSN: postgresql://settlement:${TARGET_DB_PASSWORD:-settlement-local}@target-db:5432/settlement
+      E2E_SMTP_HOST: mailpit
+      E2E_SMTP_PORT: "1025"
+      E2E_MAILPIT_URL: http://mailpit:8025
+    depends_on:
+      sftp:
+        condition: service_started
+      target-db:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+volumes:
+  airflow-metadb:
+  airflow-logs:
+  target-db:

@@ -1,0 +1,9 @@
+# Runtime packages on top of the official image apache/airflow:3.4.1-python3.12.
+# Always install with the matching constraints file, for example:
+#   pip install -r requirements/airflow.txt \
+#     -c https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.12.txt
+apache-airflow==3.4.1
+apache-airflow-providers-fab==3.12.0
+apache-airflow-providers-postgres==7.1.2
+apache-airflow-providers-sftp==7.0.0
+apache-airflow-providers-smtp==3.2.2
