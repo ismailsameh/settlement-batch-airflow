@@ -42,7 +42,7 @@ jobs:
       - name: Start SFTP, Postgres and Mailpit (from docker-compose.yml)
         run: docker compose up --detach --wait sftp target-db mailpit
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
